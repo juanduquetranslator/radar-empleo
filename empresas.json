@@ -2,5 +2,9 @@
   {"ats": "greenhouse", "id": "gitlab"},
   {"ats": "greenhouse", "id": "canonical"},
   {"ats": "greenhouse", "id": "remotecom"},
-  {"ats": "ashby", "id": "zapier"}
+  {"ats": "ashby", "id": "zapier"},
+  {"ats": "lever", "id": "ciandt"},
+  {"ats": "greenhouse", "id": "nimblegravity"},
+  {"ats": "ashby", "id": "truelogic"},
+  {"ats": "greenhouse", "id": "phizenix"}
 ]

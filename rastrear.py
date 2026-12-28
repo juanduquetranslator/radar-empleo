@@ -11,8 +11,9 @@ ROLES = {
     "Agil": r"scrum master|delivery (manager|lead)|agile (coach|delivery|lead|project manager|program manager)|iteration manager|release train engineer|product owner|technical program manager",
     "Datos": r"data analyst|analista de datos|analytics engineer|(business intelligence|bi|product|analytics) analyst",
 }
-# Mínimo: 3.500 USD al mes, remoto o presencial (solo si la oferta publica salario)
-MIN_USD = 3500 * 12
+# Mínimos (solo si la oferta publica salario): 3.000 USD al mes, o más de 18 USD si paga por hora
+MIN_USD = 3000 * 12
+MIN_HORA_USD = 18
 USD_POR = {"USD": 1, "EUR": 1.0695, "CAD": 1 / 1.4344}   # tasas de diciembre de 2026
 # Referencias anuales para visa (2026; verifícalas). Italia no tiene referencia cargada
 VISA_ESPANA_EUR = 41356
@@ -57,7 +58,8 @@ def anual(minimo, moneda, intervalo, maximo=None):
         return None
     i = norm(str(intervalo))
     factor = 2080 if "hour" in i else 12 if "month" in i else 1 if ("year" in i or "annu" in i) else None
-    return {"min": minimo * factor, "max": (maximo or minimo) * factor, "moneda": moneda.upper()} if factor else None
+    return {"min": minimo * factor, "max": (maximo or minimo) * factor, "moneda": moneda.upper(),
+            "por_hora": factor == 2080} if factor else None
 
 
 # Cada lector devuelve ofertas con el mismo formato
@@ -111,21 +113,37 @@ def smartrecruiters(c):
 LECTORES = {"greenhouse": greenhouse, "lever": lever, "ashby": ashby, "smartrecruiters": smartrecruiters}
 
 
+def tarifa_en_texto(t, lugares):
+    """Lee tarifas como '$25 - $30 USD per hour' cuando la oferta no trae el salario aparte."""
+    m = re.search(r"\$ ?(\d+(?:\.\d+)?)(?: ?(usd|cad))?(?: ?(?:-|–|—|to) ?\$? ?(\d+(?:\.\d+)?))?(?: ?(usd|cad))? ?(?:/ ?|per |an )(?:hour|hr)\b", norm_tarifa(t))
+    if not m:
+        return None
+    moneda = m[2] or m[4] or ("cad" if re.search(PAISES["Canadá"], norm(" ".join(lugares))) else "usd")
+    return anual(float(m[1]), moneda, "hour", float(m[3]) if m[3] else None)
+
+
+def norm_tarifa(t):
+    return (t or "").replace("–", "-").replace("—", "-").replace("\xa0", " ").lower()
+
+
 def nivel_salario(s):
     """'cumple', 'parcial' (solo la parte alta del rango), 'bajo' o None si no se puede saber."""
     if not s or s["moneda"] not in USD_POR:
         return None
     cambio = USD_POR[s["moneda"]]
-    if s["min"] * cambio >= MIN_USD:
-        return "cumple"
-    return "parcial" if s.get("max", s["min"]) * cambio >= MIN_USD else "bajo"
+    bajo, alto = s["min"] * cambio, s.get("max", s["min"]) * cambio
+    if s.get("por_hora"):  # la tarifa debe ser SUPERIOR a 18 USD
+        cumple = lambda v: v / 2080 > MIN_HORA_USD + 0.001
+    else:
+        cumple = lambda v: v >= MIN_USD
+    return "cumple" if cumple(bajo) else "parcial" if cumple(alto) else "bajo"
 
 
 def clasificar(o):
     """Devuelve (grupo, motivo) o None si no te sirve. grupo: 'ok' o 'verificar'."""
     resultados = []
     desc = norm(o["desc"])
-    s = o["salario"]
+    s = o["salario"] or tarifa_en_texto(o["desc"], o["lugares"])
     nivel = nivel_salario(s)
     if nivel == "bajo":
         return None
@@ -138,7 +156,7 @@ def clasificar(o):
                 if re.search(RESTRICCION, desc):
                     resultados.append(("verificar", "Remoto: el texto menciona requisitos de ubicación"))
                 elif nivel == "parcial":
-                    resultados.append(("verificar", "Remoto: el rango empieza bajo 3.500 USD al mes"))
+                    resultados.append(("verificar", "Remoto: el rango empieza bajo tu mínimo"))
                 else:
                     resultados.append(("ok", "Remoto abierto a tu región"))
             elif not resto:
@@ -159,9 +177,9 @@ def clasificar(o):
             if nivel is None:
                 resultados.append(("verificar", f"{pais}: confirma salario y visa"))
             elif nivel == "parcial":
-                resultados.append(("verificar", f"{pais}: el rango empieza bajo 3.500 USD al mes"))
+                resultados.append(("verificar", f"{pais}: el rango empieza bajo tu mínimo"))
             elif visa and s["min"] * USD_POR[s["moneda"]] < visa[1] * USD_POR[visa[0]]:
-                resultados.append(("verificar", f"{pais}: supera 3.500 USD, pero puede no alcanzar para la visa"))
+                resultados.append(("verificar", f"{pais}: supera tu mínimo, pero puede no alcanzar para la visa"))
             else:
                 resultados.append(("ok", f"{pais}: salario sobre tu mínimo; confirma la visa"))
     return min(resultados, key=lambda r: r[0] != "ok") if resultados else None

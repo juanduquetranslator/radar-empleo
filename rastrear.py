@@ -11,11 +11,13 @@ ROLES = {
     "Agil": r"scrum master|delivery (manager|lead)|agile (coach|delivery|lead|project manager|program manager)|iteration manager|release train engineer|product owner|technical program manager",
     "Datos": r"data analyst|analista de datos|analytics engineer|(business intelligence|bi|product|analytics) analyst",
 }
-# Salario anual bruto mínimo para mostrar una oferta presencial (referencias 2026; verifícalas)
-MIN_REMOTO_USD = 3500 * 12           # solo descarta si el salario publicado queda por debajo
-MIN_ESPANA_EUR = 41356
-MIN_FRANCIA_EUR = 59373            # Tarjeta Azul UE
-HORA_CANADA_CAD = {                # umbral "high-wage" por provincia, desde 17-jul-2026
+# Mínimo: 3.500 USD al mes, remoto o presencial (solo si la oferta publica salario)
+MIN_USD = 3500 * 12
+USD_POR = {"USD": 1, "EUR": 1.0695, "CAD": 1 / 1.4344}   # tasas de diciembre de 2026
+# Referencias anuales para visa (2026; verifícalas). Italia no tiene referencia cargada
+VISA_ESPANA_EUR = 41356
+VISA_FRANCIA_EUR = 59373           # Tarjeta Azul UE
+HORA_CANADA_CAD = {                # umbral "high-wage" por provincia
     "ontario": 36.92, "toronto": 36.92, "ottawa": 36.92,
     "british columbia": 38.40, "vancouver": 38.40,
     "alberta": 37.50, "calgary": 37.50, "edmonton": 37.50,
@@ -28,6 +30,7 @@ PAISES = {
     "España": r"\b(spain|espana|madrid|barcelona|valencia|malaga|sevilla|seville|bilbao)\b",
     "Francia": r"\b(france|francia|paris|lyon|toulouse|nantes|lille|bordeaux)\b",
     "Canadá": r"\b(canada|toronto|vancouver|montreal|ottawa|calgary|edmonton|ontario|quebec|british columbia|alberta)\b",
+    "Italia": r"\b(italy|italia|milan|milano|rome|roma|turin|torino|bologna|florence|naples)\b",
 }
 ABIERTO = r"\b(worldwide|anywhere|global|globally|latam|latin america|latinoamerica|colombia|bogota|medellin|south america|americas)\b"
 SIN_PATROCINIO = r"(no|not|unable to|cannot|can't)[^.]{0,40}(visa )?sponsor"
@@ -86,7 +89,7 @@ def ashby(c):
             if s.get("compensationType") == "Salary":
                 salario = anual(s.get("minValue"), s.get("currencyCode"), s.get("interval"), s.get("maxValue"))
         lugares = [j.get("location", "")] + [x.get("location", "") for x in j.get("secondaryLocations") or []]
-        yield dict(titulo=j["title"], url=j["jobUrl"], lugares=lugares, remoto=bool(j.get("isRemote")),
+        yield dict(titulo=j["title"], url=j["jobUrl"], lugares=lugares, remoto=bool(j.get("isRemote")) and j.get("workplaceType") not in ("Hybrid", "OnSite"),
                    fecha=j.get("publishedAt"), desc=j.get("descriptionPlain", ""), salario=salario)
 
 
@@ -96,7 +99,7 @@ def smartrecruiters(c):
         d = pedir(f"https://api.smartrecruiters.com/v1/companies/{c}/postings?limit=100&offset={inicio}")
         for j in d["content"]:
             u = j.get("location") or {}
-            pais = {"es": "Spain", "fr": "France", "ca": "Canada", "co": "Colombia"}.get(u.get("country"), u.get("country", ""))
+            pais = {"es": "Spain", "fr": "France", "ca": "Canada", "it": "Italy", "co": "Colombia"}.get(u.get("country"), u.get("country", ""))
             yield dict(titulo=j["name"], url=f"https://jobs.smartrecruiters.com/{c}/{j['id']}",
                        lugares=[f"{u.get('city', '')}, {pais}"], remoto=bool(u.get("remote")),
                        fecha=j.get("releasedDate"), desc="", salario=None, detalle=j.get("ref"))
@@ -108,21 +111,34 @@ def smartrecruiters(c):
 LECTORES = {"greenhouse": greenhouse, "lever": lever, "ashby": ashby, "smartrecruiters": smartrecruiters}
 
 
+def nivel_salario(s):
+    """'cumple', 'parcial' (solo la parte alta del rango), 'bajo' o None si no se puede saber."""
+    if not s or s["moneda"] not in USD_POR:
+        return None
+    cambio = USD_POR[s["moneda"]]
+    if s["min"] * cambio >= MIN_USD:
+        return "cumple"
+    return "parcial" if s.get("max", s["min"]) * cambio >= MIN_USD else "bajo"
+
+
 def clasificar(o):
     """Devuelve (grupo, motivo) o None si no te sirve. grupo: 'ok' o 'verificar'."""
     resultados = []
     desc = norm(o["desc"])
+    s = o["salario"]
+    nivel = nivel_salario(s)
+    if nivel == "bajo":
+        return None
     for lugar in o["lugares"]:
         l = norm(lugar)
-        es_remoto = o["remoto"] or "remote" in l or "remoto" in l
-        if es_remoto:
-            s = o["salario"]
-            if s and s["moneda"] == "USD" and s.get("max", s["min"]) < MIN_REMOTO_USD:
-                continue
+        hibrido = "hybrid" in l or "hibrido" in l
+        if not hibrido and (o["remoto"] or "remote" in l or "remoto" in l):
             resto = re.sub(r"\b(fully|100%|remote|remoto|work from home)\b|[^a-z ]", " ", l).strip()
             if re.search(ABIERTO, l) and "north america" not in l:
                 if re.search(RESTRICCION, desc):
                     resultados.append(("verificar", "Remoto: el texto menciona requisitos de ubicación"))
+                elif nivel == "parcial":
+                    resultados.append(("verificar", "Remoto: el rango empieza bajo 3.500 USD al mes"))
                 else:
                     resultados.append(("ok", "Remoto abierto a tu región"))
             elif not resto:
@@ -134,17 +150,20 @@ def clasificar(o):
         for pais, patron in PAISES.items():
             if not re.search(patron, l) or re.search(SIN_PATROCINIO, desc):
                 continue
+            visa = None
             if pais == "Canadá":
-                moneda = "CAD"
                 hora = next((v for k, v in HORA_CANADA_CAD.items() if k in l), HORA_CANADA_DEFECTO)
-                minimo = hora * 2080
+                visa = ("CAD", hora * 2080)
+            elif pais in ("España", "Francia"):
+                visa = ("EUR", VISA_ESPANA_EUR if pais == "España" else VISA_FRANCIA_EUR)
+            if nivel is None:
+                resultados.append(("verificar", f"{pais}: confirma salario y visa"))
+            elif nivel == "parcial":
+                resultados.append(("verificar", f"{pais}: el rango empieza bajo 3.500 USD al mes"))
+            elif visa and s["min"] * USD_POR[s["moneda"]] < visa[1] * USD_POR[visa[0]]:
+                resultados.append(("verificar", f"{pais}: supera 3.500 USD, pero puede no alcanzar para la visa"))
             else:
-                moneda, minimo = "EUR", MIN_ESPANA_EUR if pais == "España" else MIN_FRANCIA_EUR
-            s = o["salario"]
-            if not s or s["moneda"] != moneda:
-                resultados.append(("verificar", f"{pais}: confirma salario (mín. {minimo:,.0f} {moneda}) y visa"))
-            elif s["min"] >= minimo:
-                resultados.append(("ok", f"{pais}: {s['min']:,.0f} {moneda} supera la referencia; confirma visa"))
+                resultados.append(("ok", f"{pais}: salario sobre tu mínimo; confirma la visa"))
     return min(resultados, key=lambda r: r[0] != "ok") if resultados else None
 
 

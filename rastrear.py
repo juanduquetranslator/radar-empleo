@@ -34,6 +34,7 @@ PAISES = {
     "Italia": r"\b(italy|italia|milan|milano|rome|roma|turin|torino|bologna|florence|naples)\b",
 }
 ABIERTO = r"\b(worldwide|anywhere|global|globally|latam|latin america|latinoamerica|colombia|bogota|medellin|south america|americas)\b"
+JUNIOR = r"\b(junior|jr|entry.level|trainee)\b"
 SIN_PATROCINIO = r"(no|not|unable to|cannot|can't)[^.]{0,40}(visa )?sponsor"
 RESTRICCION = r"(must|need to|required to) (be )?(based|located|reside|live)|authori[sz]ed to work in"
 
@@ -182,7 +183,13 @@ def clasificar(o):
                 resultados.append(("verificar", f"{pais}: supera tu mínimo, pero puede no alcanzar para la visa"))
             else:
                 resultados.append(("ok", f"{pais}: salario sobre tu mínimo; confirma la visa"))
-    return min(resultados, key=lambda r: r[0] != "ok") if resultados else None
+    if not resultados:
+        return None
+    grupo, motivo = min(resultados, key=lambda r: r[0] != "ok")
+    # Un cargo junior solo entra en "Para aplicar" si publica un salario que cumple el mínimo
+    if nivel is None and re.search(JUNIOR, norm(o.get("titulo", ""))):
+        return "verificar", "Junior sin salario publicado: confirma que cumple tu mínimo. " + motivo
+    return grupo, motivo
 
 
 def rol_de(titulo):
@@ -240,6 +247,8 @@ def rastrear(anteriores):
     lista = empresas()
     with ThreadPoolExecutor(5) as pool:
         res = list(pool.map(una, lista))
+    for e, ofertas, err in res:
+        print("Leída", e["id"], len(ofertas), err or "")
     ahora = datetime.now(timezone.utc).isoformat()
     previas = {o["url"]: o for o in anteriores}
     nuevas = {}

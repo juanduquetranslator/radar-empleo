@@ -7,5 +7,12 @@
   {"ats": "greenhouse", "id": "nimblegravity"},
   {"ats": "ashby", "id": "truelogic"},
   {"ats": "greenhouse", "id": "phizenix"},
-  {"ats": "smartrecruiters", "id": "Ubisoft2"}
+  {"ats": "smartrecruiters", "id": "Ubisoft2"},
+  {"ats": "greenhouse", "id": "scopely"},
+  {"ats": "greenhouse", "id": "epicgames"},
+  {"ats": "greenhouse", "id": "riotgames"},
+  {"ats": "greenhouse", "id": "wildlifestudios"},
+  {"ats": "ashby", "id": "voodoo"},
+  {"ats": "smartrecruiters", "id": "Gameloft"},
+  {"ats": "smartrecruiters", "id": "CDPROJEKTRED"}
 ]

@@ -57,7 +57,9 @@ const ESTADOS=["guardada","aplicada","entrevista","oferta","rechazada","descarta
 const grupo=o=>{const e=E.seg[o.url]?.estado;return e?(e==="descartada"?"descartada":"seg"):o.grupo};
 function todas(){
   const vivas=new Set(J.ofertas.map(o=>o.url));
-  return J.ofertas.concat(Object.entries(E.seg).filter(([u])=>!vivas.has(u)).map(([u,s])=>({...s.oferta,url:u,cerrada:true})));
+  // Un Producer solo se muestra con más de 85% de afinidad (y al menos 4 palabras clave para que el % signifique algo)
+  const sirve=o=>{if(!o.productor||E.seg[o.url])return true;const a=afinidad(o);return !!a&&a.p>85&&a.n>=4};
+  return J.ofertas.filter(sirve).concat(Object.entries(E.seg).filter(([u])=>!vivas.has(u)).map(([u,s])=>({...s.oferta,url:u,cerrada:true})));
 }
 
 function pintar(){

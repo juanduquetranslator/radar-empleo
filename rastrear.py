@@ -35,6 +35,9 @@ PAISES = {
 }
 ABIERTO = r"\b(worldwide|anywhere|global|globally|latam|latin america|latinoamerica|colombia|bogota|medellin|south america|americas)\b"
 JUNIOR = r"\b(junior|jr|entry.level|trainee)\b"
+# Producer (videojuegos): solo si la oferta habla de Scrum o Agile; la app exige además más de 85% de afinidad
+PRODUCER = r"\bproducer\b"
+NO_PRODUCER = r"\b(video|marketing|audio|music|art|cinematic|content|creative|social|capture)\b"
 SIN_PATROCINIO = r"(no|not|unable to|cannot|can't)[^.]{0,40}(visa )?sponsor"
 RESTRICCION = r"(must|need to|required to) (be )?(based|located|reside|live)|authori[sz]ed to work in"
 
@@ -256,7 +259,10 @@ def rastrear(anteriores):
         if err:  # si una fuente falla, se conservan sus ofertas anteriores
             nuevas.update({u: o for u, o in previas.items() if o["empresa"] == e["id"]})
         for o in ofertas:
-            rol = rol_de(o["titulo"])
+            rol, titulo = rol_de(o["titulo"]), norm(o["titulo"])
+            productor = not rol and bool(re.search(PRODUCER, titulo)) and not re.search(NO_PRODUCER, titulo)
+            if productor:
+                rol = "Agil"
             if not rol or not o["url"].startswith("https://"):
                 continue
             if o.get("detalle"):
@@ -265,13 +271,15 @@ def rastrear(anteriores):
                     o["desc"] = texto(" ".join(s.get("text", "") for s in partes.values() if isinstance(s, dict)))
                 except Exception as ex:
                     print("Sin descripción:", o["url"], ex)
+            if productor and not re.search(r"\b(scrum|agile)\b", norm(o["desc"])):
+                continue
             fit = clasificar(o)
             if not fit:
                 continue
             nuevas[o["url"]] = dict(
                 url=o["url"], titulo=o["titulo"], empresa=e["id"], rol=rol, grupo=fit[0], motivo=fit[1],
                 lugar=" · ".join(x for x in o["lugares"] if x), fecha=o["fecha"], claves=claves_de(o["desc"]),
-                vista=previas.get(o["url"], {}).get("vista", ahora))
+                vista=previas.get(o["url"], {}).get("vista", ahora), productor=productor)
     return {"actualizado": ahora, "empresas": [e["id"] for e in lista], "errores": [r[2] for r in res if r[2]],
             "patrones": CLAVES, "ofertas": list(nuevas.values())}
 
@@ -289,4 +297,4 @@ if __name__ == "__main__":
     salida.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
     print(len(datos["ofertas"]), "ofertas;", "errores:", datos["errores"])
     for o in datos["ofertas"]:
-        print("-", o["empresa"], "|", o["titulo"], "|", o["lugar"], "|", o["grupo"], "|", o["motivo"])
+        print("-", o["empresa"], "|", o["titulo"], "|", o["lugar"], "|", o["grupo"], "|", o["motivo"], "| CLAVES=" + ",".join(o["claves"]) if o.get("productor") else "")

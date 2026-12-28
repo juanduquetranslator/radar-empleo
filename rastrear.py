@@ -1,0 +1,244 @@
+"""Busca vacantes y genera ofertas.json. Lo ejecuta GitHub cada pocas horas."""
+import html, json, re, sys, unicodedata, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+
+BASE = Path(__file__).parent
+
+# ---------- Lo que puedes ajustar ----------
+ROLES = {
+    "Agil": r"scrum master|delivery (manager|lead)|agile (coach|delivery|lead|project manager|program manager)|iteration manager|release train engineer|product owner|technical program manager",
+    "Datos": r"data analyst|analista de datos|analytics engineer|(business intelligence|bi|product|analytics) analyst",
+}
+# Salario anual bruto mínimo para mostrar una oferta presencial (referencias 2026; verifícalas)
+MIN_REMOTO_USD = 3500 * 12           # solo descarta si el salario publicado queda por debajo
+MIN_ESPANA_EUR = 41356
+MIN_FRANCIA_EUR = 59373            # Tarjeta Azul UE
+HORA_CANADA_CAD = {                # umbral "high-wage" por provincia, desde 17-jul-2026
+    "ontario": 36.92, "toronto": 36.92, "ottawa": 36.92,
+    "british columbia": 38.40, "vancouver": 38.40,
+    "alberta": 37.50, "calgary": 37.50, "edmonton": 37.50,
+    "quebec": 36.00, "montreal": 36.00,
+}
+HORA_CANADA_DEFECTO = 38.40
+# -------------------------------------------
+
+PAISES = {
+    "España": r"\b(spain|espana|madrid|barcelona|valencia|malaga|sevilla|seville|bilbao)\b",
+    "Francia": r"\b(france|francia|paris|lyon|toulouse|nantes|lille|bordeaux)\b",
+    "Canadá": r"\b(canada|toronto|vancouver|montreal|ottawa|calgary|edmonton|ontario|quebec|british columbia|alberta)\b",
+}
+ABIERTO = r"\b(worldwide|anywhere|global|globally|latam|latin america|latinoamerica|colombia|bogota|medellin|south america|americas)\b"
+SIN_PATROCINIO = r"(no|not|unable to|cannot|can't)[^.]{0,40}(visa )?sponsor"
+RESTRICCION = r"(must|need to|required to) (be )?(based|located|reside|live)|authori[sz]ed to work in"
+
+
+def norm(t):
+    t = unicodedata.normalize("NFKD", t or "").encode("ascii", "ignore").decode()
+    return t.lower()
+
+
+def texto(h):
+    return re.sub(r"<[^>]+>", " ", html.unescape(h or ""))
+
+
+def pedir(url, extra=None):
+    req = urllib.request.Request(url, headers={"User-Agent": "radar-empleo/1.0", **(extra or {})})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+
+def anual(minimo, moneda, intervalo, maximo=None):
+    if not minimo or not moneda:
+        return None
+    i = norm(str(intervalo))
+    factor = 2080 if "hour" in i else 12 if "month" in i else 1 if ("year" in i or "annu" in i) else None
+    return {"min": minimo * factor, "max": (maximo or minimo) * factor, "moneda": moneda.upper()} if factor else None
+
+
+# Cada lector devuelve ofertas con el mismo formato
+def greenhouse(c):
+    for j in pedir(f"https://boards-api.greenhouse.io/v1/boards/{c}/jobs?content=true")["jobs"]:
+        yield dict(titulo=j["title"], url=j["absolute_url"], lugares=[(j.get("location") or {}).get("name", "")],
+                   remoto=False, fecha=j.get("first_published") or j.get("updated_at"),
+                   desc=texto(j.get("content")), salario=None)
+
+
+def lever(c):
+    for j in pedir(f"https://api.lever.co/v0/postings/{c}?mode=json"):
+        cat, s = j.get("categories") or {}, j.get("salaryRange") or {}
+        fecha = j.get("createdAt")
+        yield dict(titulo=j["text"], url=j["hostedUrl"],
+                   lugares=cat.get("allLocations") or [cat.get("location", "")],
+                   remoto=j.get("workplaceType") == "remote",
+                   fecha=datetime.fromtimestamp(fecha / 1000, timezone.utc).isoformat() if fecha else None,
+                   desc=j.get("descriptionPlain", ""),
+                   salario=anual(s.get("min"), s.get("currency"), s.get("interval"), s.get("max")))
+
+
+def ashby(c):
+    for j in pedir(f"https://api.ashbyhq.com/posting-api/job-board/{c}?includeCompensation=true")["jobs"]:
+        if j.get("isListed") is False:
+            continue
+        salario = None
+        for s in (j.get("compensation") or {}).get("summaryComponents") or []:
+            if s.get("compensationType") == "Salary":
+                salario = anual(s.get("minValue"), s.get("currencyCode"), s.get("interval"), s.get("maxValue"))
+        lugares = [j.get("location", "")] + [x.get("location", "") for x in j.get("secondaryLocations") or []]
+        yield dict(titulo=j["title"], url=j["jobUrl"], lugares=lugares, remoto=bool(j.get("isRemote")),
+                   fecha=j.get("publishedAt"), desc=j.get("descriptionPlain", ""), salario=salario)
+
+
+def smartrecruiters(c):
+    inicio = 0
+    while True:
+        d = pedir(f"https://api.smartrecruiters.com/v1/companies/{c}/postings?limit=100&offset={inicio}")
+        for j in d["content"]:
+            u = j.get("location") or {}
+            pais = {"es": "Spain", "fr": "France", "ca": "Canada", "co": "Colombia"}.get(u.get("country"), u.get("country", ""))
+            yield dict(titulo=j["name"], url=f"https://jobs.smartrecruiters.com/{c}/{j['id']}",
+                       lugares=[f"{u.get('city', '')}, {pais}"], remoto=bool(u.get("remote")),
+                       fecha=j.get("releasedDate"), desc="", salario=None, detalle=j.get("ref"))
+        inicio += 100
+        if inicio >= d.get("totalFound", 0):
+            return
+
+
+LECTORES = {"greenhouse": greenhouse, "lever": lever, "ashby": ashby, "smartrecruiters": smartrecruiters}
+
+
+def clasificar(o):
+    """Devuelve (grupo, motivo) o None si no te sirve. grupo: 'ok' o 'verificar'."""
+    resultados = []
+    desc = norm(o["desc"])
+    for lugar in o["lugares"]:
+        l = norm(lugar)
+        es_remoto = o["remoto"] or "remote" in l or "remoto" in l
+        if es_remoto:
+            s = o["salario"]
+            if s and s["moneda"] == "USD" and s.get("max", s["min"]) < MIN_REMOTO_USD:
+                continue
+            resto = re.sub(r"\b(fully|100%|remote|remoto|work from home)\b|[^a-z ]", " ", l).strip()
+            if re.search(ABIERTO, l) and "north america" not in l:
+                if re.search(RESTRICCION, desc):
+                    resultados.append(("verificar", "Remoto: el texto menciona requisitos de ubicación"))
+                else:
+                    resultados.append(("ok", "Remoto abierto a tu región"))
+            elif not resto:
+                resultados.append(("verificar", "Remoto sin país indicado"))
+            continue
+        if re.search(ABIERTO, l) and not re.search(r"colombia|bogota|medellin", l):
+            resultados.append(("verificar", "Ubicación amplia; confirma si es remoto"))
+            continue
+        for pais, patron in PAISES.items():
+            if not re.search(patron, l) or re.search(SIN_PATROCINIO, desc):
+                continue
+            if pais == "Canadá":
+                moneda = "CAD"
+                hora = next((v for k, v in HORA_CANADA_CAD.items() if k in l), HORA_CANADA_DEFECTO)
+                minimo = hora * 2080
+            else:
+                moneda, minimo = "EUR", MIN_ESPANA_EUR if pais == "España" else MIN_FRANCIA_EUR
+            s = o["salario"]
+            if not s or s["moneda"] != moneda:
+                resultados.append(("verificar", f"{pais}: confirma salario (mín. {minimo:,.0f} {moneda}) y visa"))
+            elif s["min"] >= minimo:
+                resultados.append(("ok", f"{pais}: {s['min']:,.0f} {moneda} supera la referencia; confirma visa"))
+    return min(resultados, key=lambda r: r[0] != "ok") if resultados else None
+
+
+def rol_de(titulo):
+    return next((r for r, p in ROLES.items() if re.search(rf"\b({p})\b", norm(titulo))), None)
+
+
+# Palabras clave ATS: nombre visible -> formas en que puede aparecer
+CLAVES = {
+    "Scrum": "scrum", "Kanban": "kanban", "Agile": "agile|agil", "SAFe": "scaled agile|safe agilist|safe (framework|certification)",
+    "Scrum Master": "scrum master", "Agile coaching": "agile coach(ing)?|coach(ing)? teams", "Jira": "jira", "Confluence": "confluence",
+    "Sprint planning": "sprint planning", "Retrospectives": "retrospectives?", "Backlog": "backlog", "Roadmap": "roadmaps?",
+    "Stakeholder management": "stakeholders?", "Risk management": "risk (management|mitigation)|risks", "Budget": "budgets?|budgeting",
+    "Continuous improvement": "continuous improvement|kaizen", "Servant leadership": "servant leader(ship)?",
+    "Facilitation": "facilitat(e|ed|ion|ing)", "Impediments": "impediments?|blockers?", "Metrics": "velocity|metrics|kpis?|burndown",
+    "DevOps": "devops", "CI/CD": "ci ?/ ?cd|continuous (integration|delivery)", "PSM": "psm( i|1)?|professional scrum master",
+    "CSM": "csm|certified scrum ?master", "PMP": "pmp", "Product ownership": "product owner(ship)?",
+    "SQL": "sql", "Python": "python", "Excel": "excel", "Power BI": "power ?bi", "Tableau": "tableau", "Statistics": "statistics|statistical",
+    "English": "english", "Spanish": "spanish", "French": "french", "Fintech": "fintech", "Regulated industries": "regulated|compliance",
+}
+
+
+def claves_de(t):
+    t = norm(t)
+    return [k for k, p in CLAVES.items() if re.search(rf"\b({p})\b", t)]
+
+
+def config():
+    t = (BASE / "config.js").read_text(encoding="utf-8")
+    g = lambda n: (re.search(n + r':\s*"([^"]*)"', t) or [None, ""])[1]
+    return g("url").rstrip("/"), g("key")
+
+
+def empresas():
+    lista = json.loads((BASE / "empresas.json").read_text(encoding="utf-8"))
+    url, key = config()
+    if url and key:  # empresas agregadas desde la app
+        try:
+            for f in pedir(f"{url}/rest/v1/empresas?select=ats,id", {"apikey": key}):
+                e = {"ats": f["ats"], "id": f["id"]}
+                if e["ats"] in LECTORES and re.fullmatch(r"[A-Za-z0-9_.-]+", e["id"]) and e not in lista:
+                    lista.append(e)
+        except Exception as ex:
+            print("No se pudo leer Supabase:", ex)
+    return lista
+
+
+def una(e):
+    try:
+        return e, list(LECTORES[e["ats"]](e["id"])), None
+    except Exception as ex:
+        return e, [], f"{e['id']} ({e['ats']}): {ex}"
+
+
+def rastrear(anteriores):
+    lista = empresas()
+    with ThreadPoolExecutor(5) as pool:
+        res = list(pool.map(una, lista))
+    ahora = datetime.now(timezone.utc).isoformat()
+    previas = {o["url"]: o for o in anteriores}
+    nuevas = {}
+    for e, ofertas, err in res:
+        if err:  # si una fuente falla, se conservan sus ofertas anteriores
+            nuevas.update({u: o for u, o in previas.items() if o["empresa"] == e["id"]})
+        for o in ofertas:
+            rol = rol_de(o["titulo"])
+            if not rol or not o["url"].startswith("https://"):
+                continue
+            if o.get("detalle"):
+                try:
+                    partes = pedir(o["detalle"])["jobAd"]["sections"]
+                    o["desc"] = texto(" ".join(s.get("text", "") for s in partes.values() if isinstance(s, dict)))
+                except Exception as ex:
+                    print("Sin descripción:", o["url"], ex)
+            fit = clasificar(o)
+            if not fit:
+                continue
+            nuevas[o["url"]] = dict(
+                url=o["url"], titulo=o["titulo"], empresa=e["id"], rol=rol, grupo=fit[0], motivo=fit[1],
+                lugar=" · ".join(x for x in o["lugares"] if x), fecha=o["fecha"], claves=claves_de(o["desc"]),
+                vista=previas.get(o["url"], {}).get("vista", ahora))
+    return {"actualizado": ahora, "empresas": [e["id"] for e in lista], "errores": [r[2] for r in res if r[2]],
+            "patrones": CLAVES, "ofertas": list(nuevas.values())}
+
+
+if __name__ == "__main__":
+    salida = Path(sys.argv[1] if len(sys.argv) > 1 else "public/ofertas.json")
+    anterior = []
+    if len(sys.argv) > 2 and sys.argv[2]:  # dirección de la versión ya publicada
+        try:
+            anterior = pedir(sys.argv[2].rstrip("/") + "/ofertas.json")["ofertas"]
+        except Exception as ex:
+            print("Sin historial previo:", ex)
+    datos = rastrear(anterior)
+    salida.parent.mkdir(parents=True, exist_ok=True)
+    salida.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+    print(len(datos["ofertas"]), "ofertas;", "errores:", datos["errores"])

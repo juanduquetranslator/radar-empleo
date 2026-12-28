@@ -1,0 +1,181 @@
+<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Radar de empleo</title>
+<style>
+:root{--f:#f5f6f4;--c:#fff;--t:#18201d;--s:#5d6a65;--a:#0b6e4f;--l:#dde3e0;--w:#a35b00}
+@media(prefers-color-scheme:dark){:root{--f:#111614;--c:#1a211e;--t:#e8eeeb;--s:#9aa8a2;--a:#4fc79d;--l:#2b3531;--w:#f0b35a}}
+*{box-sizing:border-box}body{margin:0 auto;max-width:820px;padding:20px 14px 60px;background:var(--f);color:var(--t);font:15px/1.5 system-ui,sans-serif}
+h1{margin:0;font-size:24px}h2{font-size:16px;margin:0}.s{color:var(--s);font-size:13px}.w{color:var(--w);font-size:13px}
+button,input,select,textarea{font:inherit;color:var(--t);background:var(--c);border:1px solid var(--l);border-radius:8px;padding:7px 11px;max-width:100%}
+input,textarea{width:100%}textarea{min-height:140px}button{cursor:pointer}button.on{background:var(--a);color:var(--f);border-color:var(--a)}
+.fila{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0;align-items:center}
+article{background:var(--c);border:1px solid var(--l);border-radius:12px;padding:14px;margin:10px 0}
+a{color:var(--a)}.n{background:var(--a);color:var(--f);border-radius:6px;padding:0 7px;font-size:12px}label{display:block;margin:10px 0 3px;font-weight:600}
+</style>
+<h1>Radar de empleo</h1><div class="s" id="info">Cargando…</div>
+<div class="fila" id="tabs"></div><main id="main"></main>
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+const $=id=>document.getElementById(id);
+const nube=CONFIG.url&&CONFIG.key;
+const db=nube?supabase.createClient(CONFIG.url,CONFIG.key):null;
+let J={ofertas:[],patrones:{},errores:[],empresas:[]},E={perfil:{},seg:{}},tab="ok",rol="Agil",uid=null;
+
+function h(tag,props={},...hijos){const e=Object.assign(document.createElement(tag),props);e.append(...hijos.filter(x=>x!=null&&x!==false));return e}
+const boton=(t,f,cls="")=>h("button",{textContent:t,onclick:f,className:cls});
+const link=(t,u)=>h("a",{textContent:t,href:u,target:"_blank",rel:"noopener"});
+const campo=(t,valor,tag="input",extra={})=>{const i=h(tag,{value:valor||"",...extra});return [h("label",{textContent:t}),i]};
+const norm=t=>(t||"").normalize("NFKD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+
+async function guardar(){
+  if(!nube){try{localStorage.setItem("radar",JSON.stringify(E))}catch{}return}
+  const {error}=await db.from("estado").upsert({user_id:uid,datos:E});
+  if(error)alert("No se guardó: "+error.message);
+}
+async function cargarEstado(){
+  if(!nube){try{E=JSON.parse(localStorage.getItem("radar"))||E}catch{}return true}
+  const {data:{session}}=await db.auth.getSession();
+  if(!session)return false;
+  uid=session.user.id;
+  const {data,error}=await db.from("estado").select("datos").maybeSingle();
+  if(error)throw error;
+  if(data)E={perfil:{},seg:{},...data.datos};
+  return true;
+}
+
+// ---- Afinidad ATS: cuántas palabras clave de la oferta aparecen en tu CV
+function afinidad(o){
+  const cv=norm(E.perfil.cv);
+  if(!cv||!o.claves.length)return null;
+  const si=[],no=[];
+  for(const k of o.claves)(new RegExp("\\b("+J.patrones[k]+")\\b").test(cv)?si:no).push(k);
+  return {p:Math.round(100*si.length/o.claves.length),si,no,n:o.claves.length};
+}
+
+const TABS={ok:"Para aplicar",verificar:"Por verificar",seg:"Mi seguimiento",descartada:"Descartadas",correo:"Cold email",perfil:"Mi perfil"};
+const ESTADOS=["guardada","aplicada","entrevista","oferta","rechazada","descartada"];
+const grupo=o=>{const e=E.seg[o.url]?.estado;return e?(e==="descartada"?"descartada":"seg"):o.grupo};
+function todas(){
+  const vivas=new Set(J.ofertas.map(o=>o.url));
+  return J.ofertas.concat(Object.entries(E.seg).filter(([u])=>!vivas.has(u)).map(([u,s])=>({...s.oferta,url:u,cerrada:true})));
+}
+
+function pintar(){
+  const lista=todas();
+  $("tabs").replaceChildren(...Object.entries(TABS).map(([k,n])=>boton(["ok","verificar","seg","descartada"].includes(k)?`${n} (${lista.filter(o=>grupo(o)===k&&(!rol||o.rol===rol)).length})`:n,()=>{tab=k;pintar()},k===tab?"on":"")));
+  $("info").textContent=(J.actualizado?"Última búsqueda: "+new Date(J.actualizado).toLocaleString("es"):"Sin datos todavía")+` · ${J.empresas.length} empresas`+(nube?"":" · MODO PRUEBA (solo este navegador)");
+  if(tab==="perfil")return vistaPerfil();
+  if(tab==="correo")return vistaCorreo();
+  const sel=h("select",{onchange:e=>{rol=e.target.value;pintar()}},...[["Agil","Gestión ágil"],["Datos","Datos"],["","Todos"]].map(([v,t])=>h("option",{value:v,textContent:t})));
+  sel.value=rol;
+  const ver=lista.filter(o=>grupo(o)===tab&&(!rol||o.rol===rol)).sort((a,b)=>(Date.parse(b.fecha)||0)-(Date.parse(a.fecha)||0));
+  $("main").replaceChildren(h("div",{className:"fila"},sel),...ver.map(tarjeta),
+    ver.length?"":h("p",{className:"s",textContent:"No hay ofertas aquí todavía."}),
+    J.errores.length?h("p",{className:"w",textContent:"No se pudo leer: "+J.errores.join("; ")}):"");
+}
+
+function marcar(o,cambios){
+  E.seg[o.url]={...E.seg[o.url],...cambios,oferta:{titulo:o.titulo,empresa:o.empresa,rol:o.rol,lugar:o.lugar,fecha:o.fecha,claves:o.claves,grupo:o.grupo,motivo:o.motivo}};
+  return guardar();
+}
+
+function tarjeta(o){
+  const s=E.seg[o.url]||{},a=afinidad(o),caja=h("div");
+  const estado=h("select",{onchange:async e=>{
+    if(e.target.value){await marcar(o,{estado:e.target.value,fecha:s.fecha||new Date().toLocaleDateString("sv")})}else{delete E.seg[o.url];await guardar()}pintar()}},
+    h("option",{value:"",textContent:"Sin estado"}),...ESTADOS.map(x=>h("option",{value:x,textContent:x})));
+  estado.value=s.estado||"";
+  const ats=a?h("div",{},h("b",{textContent:`Afinidad ATS estimada: ${a.p}%`}),
+      h("div",{className:"s",textContent:"Coincide: "+(a.si.join(", ")||"nada")}),
+      a.no.length?h("div",{className:"w",textContent:(a.p<70?"Mejora antes de aplicar. ":"")+"Falta en tu CV (agrégalo solo si es cierto): "+a.no.join(", ")}):"",
+      a.n<4?h("div",{className:"s",textContent:"Pocas palabras clave detectadas: lee la oferta completa."}):"")
+    :h("div",{className:"s",textContent:E.perfil.cv?"Sin descripción suficiente para calcular afinidad.":"Pega tu CV en «Mi perfil» para ver la afinidad."});
+  const seg=s.estado&&s.estado!=="descartada"?h("div",{},...[["Fecha","fecha",{type:"date"}],["Próximo paso","paso",{}],["Notas","notas",{}]].flatMap(([t,k,x])=>{
+      const [l,i]=campo(t,s[k],"input",x);i.onchange=()=>marcar(o,{[k]:i.value});return[l,i]})):"";
+  return h("article",{},
+    h("h2",{},o.titulo+" ",o.vista&&Date.now()-Date.parse(o.vista)<864e5?h("span",{className:"n",textContent:"Nueva"}):""),
+    h("div",{textContent:`${o.empresa} · ${o.lugar||"sin ubicación"}`}),
+    h("div",{className:"s",textContent:`${o.motivo} · ${o.fecha?"publicada "+new Date(o.fecha).toLocaleDateString("es"):"sin fecha"}${o.cerrada?" · ya no aparece publicada":""}`}),
+    ats,
+    h("div",{className:"fila"},link("Abrir y aplicar",o.url),link("Revisar en LinkedIn","https://www.linkedin.com/jobs/search/?keywords="+encodeURIComponent(o.titulo+" "+o.empresa)),estado,
+      boton("Carta",()=>borrador(caja,{empresa:o.empresa,cargo:o.titulo,tipo:"carta",claves:a?.si})),
+      boton("Correo",()=>borrador(caja,{empresa:o.empresa,cargo:o.titulo,tipo:"reclutador",claves:a?.si}))),
+    seg,caja);
+}
+
+// ---- Plantillas
+const PLANTILLAS={
+ en:{carta:["Application: {cargo}","Dear {empresa} hiring team,\n\nI am applying for the {cargo} position. {resumen}\n\nOne result I am proud of: {logro}\n\n{claves}I would welcome the chance to discuss how I can help your team.\n\nBest regards,\n{firma}"],
+  reclutador:["{cargo} at {empresa}","Hi {contacto},\n\nI saw the {cargo} opening at {empresa} and I am very interested. {resumen}\n\n{claves}Could we have a 15-minute call?\n\nBest,\n{firma}"],
+  lider:["A question about your team at {empresa}","Hi {contacto},\n\nI am interested in the {cargo} role on your team. {logro}\n\nWhat is the main delivery challenge the person in this role should solve? I would be glad to share how I have approached similar ones.\n\nBest,\n{firma}"],
+  sinvacante:["Agile delivery support for {empresa}","Hi {contacto},\n\nI follow what {empresa} is doing and would like to work with you as {cargo}. {resumen}\n\n{logro}\n\nAre you open to a short conversation, even if there is no opening today?\n\nBest,\n{firma}"]},
+ es:{carta:["Postulación: {cargo}","Hola, equipo de selección de {empresa}:\n\nMe postulo al cargo de {cargo}. {resumen}\n\nUn resultado del que me enorgullezco: {logro}\n\n{claves}Me gustaría conversar sobre cómo aportar a su equipo.\n\nUn saludo,\n{firma}"],
+  reclutador:["{cargo} en {empresa}","Hola, {contacto}:\n\nVi la vacante de {cargo} en {empresa} y me interesa mucho. {resumen}\n\n{claves}¿Podríamos hablar 15 minutos?\n\nUn saludo,\n{firma}"],
+  lider:["Una pregunta sobre su equipo en {empresa}","Hola, {contacto}:\n\nMe interesa el rol de {cargo} en su equipo. {logro}\n\n¿Cuál es el principal reto de entrega que debe resolver quien ocupe este rol? Con gusto le cuento cómo he abordado retos parecidos.\n\nUn saludo,\n{firma}"],
+  sinvacante:["Apoyo en entrega ágil para {empresa}","Hola, {contacto}:\n\nSigo lo que hace {empresa} y me gustaría trabajar con ustedes como {cargo}. {resumen}\n\n{logro}\n\n¿Tienen espacio para una conversación corta, aunque hoy no haya vacante?\n\nUn saludo,\n{firma}"]}};
+const TIPOS={carta:"Carta de presentación",reclutador:"Reclutador",lider:"Líder del equipo",sinvacante:"Empresa sin vacante"};
+
+function borrador(caja,d){
+  const p=E.perfil;
+  const tipo=h("select",{},...Object.entries(TIPOS).map(([v,t])=>h("option",{value:v,textContent:t})));tipo.value=d.tipo;
+  const idioma=h("select",{},h("option",{value:"en",textContent:"Inglés"}),h("option",{value:"es",textContent:"Español"}));
+  const [lc,contacto]=campo("Nombre de la persona (si lo sabes)","");
+  const asunto=h("input"),cuerpo=h("textarea",{rows:12});
+  const armar=()=>{
+    const en=idioma.value==="en",[a,c]=PLANTILLAS[idioma.value][tipo.value];
+    const v={empresa:d.empresa,cargo:d.cargo,contacto:contacto.value||(en?"there":"buen día"),firma:p.nombre||(en?"[Your name]":"[Tu nombre]"),
+      resumen:(en?p.resumen:p.resumenEs)||"[Completa tu resumen en Mi perfil]",logro:(en?p.logro:p.logroEs)||"[Completa tu logro en Mi perfil]",
+      claves:d.claves?.length?(en?"My background includes: ":"Mi experiencia incluye: ")+d.claves.slice(0,5).join(", ")+".\n\n":""};
+    const llenar=t=>t.replace(/\{(\w+)\}/g,(_,k)=>v[k]);
+    asunto.value=llenar(a);cuerpo.value=llenar(c);
+  };
+  tipo.onchange=idioma.onchange=contacto.oninput=armar;armar();
+  caja.replaceChildren(h("div",{className:"fila"},tipo,idioma,boton("Cerrar",()=>caja.replaceChildren())),lc,contacto,h("label",{textContent:"Asunto"}),asunto,h("label",{textContent:"Mensaje (revísalo antes de enviar)"}),cuerpo,
+    h("div",{className:"fila"},boton("Copiar",()=>navigator.clipboard.writeText(cuerpo.value)),
+      boton("Abrir en mi correo",()=>location.href="mailto:?subject="+encodeURIComponent(asunto.value)+"&body="+encodeURIComponent(cuerpo.value)),
+      link("Buscar a quién escribirle","https://www.linkedin.com/search/results/people/?keywords="+encodeURIComponent(d.empresa+({lider:" delivery manager",sinvacante:" head of engineering"}[tipo.value]||" recruiter")))));
+}
+
+function vistaCorreo(){
+  const [le,emp]=campo("Empresa",""),[lg,cargo]=campo("Cargo que buscas","Scrum Master"),caja=h("div");
+  $("main").replaceChildren(h("article",{},h("h2",{textContent:"Escribir a una empresa sin vacante publicada"}),le,emp,lg,cargo,
+    h("div",{className:"fila"},boton("Crear borrador",()=>emp.value&&borrador(caja,{empresa:emp.value,cargo:cargo.value,tipo:"sinvacante"}))),caja));
+}
+
+function vistaPerfil(){
+  const p=E.perfil,campos=[["nombre","Nombre para la firma","input"],["cv","Texto de tu CV (copia y pega; se usa para la afinidad ATS)","textarea"],
+    ["resumen","Resumen en inglés (2 frases)","textarea"],["resumenEs","Resumen en español","textarea"],["logro","Tu mejor logro, en inglés","textarea"],["logroEs","Tu mejor logro, en español","textarea"]];
+  const inputs={},nodos=campos.flatMap(([k,t,tag])=>{const [l,i]=campo(t,p[k],tag);inputs[k]=i;return[l,i]});
+  const aviso=h("span",{className:"s"});
+  const [ln,nueva]=campo("Seguir otra empresa (enlace de Greenhouse, Lever, Ashby o SmartRecruiters)","");
+  $("main").replaceChildren(h("article",{},...nodos,h("div",{className:"fila"},boton("Guardar",async()=>{for(const k in inputs)p[k]=inputs[k].value;await guardar();aviso.textContent="Guardado"}),aviso)),
+    h("article",{},ln,nueva,h("div",{className:"fila"},boton("Agregar empresa",()=>agregar(nueva.value))),
+      h("div",{className:"s",textContent:"Siguiendo: "+J.empresas.join(", ")})),
+    nube?h("div",{className:"fila"},boton("Cerrar sesión",async()=>{await db.auth.signOut();location.reload()})):"");
+}
+async function agregar(texto){
+  const m=texto.trim().match(/^(?:https?:\/\/)?(boards\.greenhouse\.io|job-boards\.greenhouse\.io|jobs\.lever\.co|jobs\.ashbyhq\.com|jobs\.smartrecruiters\.com|careers\.smartrecruiters\.com)\/([A-Za-z0-9_.-]+)/);
+  if(!m)return alert("No reconozco ese enlace");
+  if(!nube)return alert("En modo prueba no se pueden agregar empresas. Conecta Supabase.");
+  const ats=["greenhouse","lever","ashby","smartrecruiters"].find(a=>m[1].includes(a==="ashby"?"ashby":a));
+  const {error}=await db.from("empresas").insert({ats,id:m[2]});
+  alert(error?"No se agregó: "+error.message:"Agregada. Aparecerá en la próxima búsqueda.");
+}
+
+function entrar(){
+  const [lc,correo]=campo("Correo","","input",{type:"email"}),[lk,clave]=campo("Contraseña","","input",{type:"password"});
+  $("info").textContent="Inicia sesión";
+  $("main").replaceChildren(h("article",{},lc,correo,lk,clave,h("div",{className:"fila"},boton("Entrar",async()=>{
+    const {error}=await db.auth.signInWithPassword({email:correo.value,password:clave.value});
+    error?alert(error.message):iniciar()}))));
+}
+async function iniciar(){
+  try{
+    if(!await cargarEstado())return entrar();
+    const r=await fetch("ofertas.json",{cache:"no-store"});
+    if(r.ok)J=await r.json();
+    pintar();
+  }catch(e){$("info").textContent="Error al cargar: "+e.message}
+}
+iniciar();
+</script>

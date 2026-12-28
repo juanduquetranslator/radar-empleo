@@ -279,3 +279,5 @@ if __name__ == "__main__":
     salida.parent.mkdir(parents=True, exist_ok=True)
     salida.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
     print(len(datos["ofertas"]), "ofertas;", "errores:", datos["errores"])
+    for o in datos["ofertas"]:
+        print("-", o["empresa"], "|", o["titulo"], "|", o["lugar"], "|", o["grupo"], "|", o["motivo"])

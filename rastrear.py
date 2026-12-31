@@ -25,6 +25,7 @@ HORA_CANADA_CAD = {                # umbral "high-wage" por provincia
     "quebec": 36.00, "montreal": 36.00,
 }
 HORA_CANADA_DEFECTO = 38.40
+MAX_DIAS = 7                       # solo ofertas publicadas en la última semana
 # -------------------------------------------
 
 PAISES = {
@@ -195,6 +196,22 @@ def clasificar(o):
     return grupo, motivo
 
 
+def dias(fecha):
+    """Días desde la publicación, o None si no hay una fecha legible."""
+    try:
+        f = datetime.fromisoformat(fecha.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+    if not f.tzinfo:
+        f = f.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - f).total_seconds() / 86400
+
+
+def reciente(o):
+    d = dias(o.get("fecha"))
+    return d is not None and d <= MAX_DIAS
+
+
 def rol_de(titulo):
     return next((r for r, p in ROLES.items() if re.search(rf"\b({p})\b", norm(titulo))), None)
 
@@ -257,7 +274,7 @@ def rastrear(anteriores):
     nuevas = {}
     for e, ofertas, err in res:
         if err:  # si una fuente falla, se conservan sus ofertas anteriores
-            nuevas.update({u: o for u, o in previas.items() if o["empresa"] == e["id"]})
+            nuevas.update({u: o for u, o in previas.items() if o["empresa"] == e["id"] and reciente(o)})
         for o in ofertas:
             rol, titulo = rol_de(o["titulo"]), norm(o["titulo"])
             productor = not rol and bool(re.search(PRODUCER, titulo)) and not re.search(NO_PRODUCER, titulo)
@@ -274,7 +291,11 @@ def rastrear(anteriores):
             if productor and not re.search(r"\b(scrum|agile)\b", norm(o["desc"])):
                 continue
             fit = clasificar(o)
-            if not fit:
+            # Registro para revisar los filtros: cada cargo de tu perfil, su antigüedad y si pasa
+            d = dias(o["fecha"])
+            motivo = "pasa" if fit else "salario bajo" if nivel_salario(o["salario"] or tarifa_en_texto(o["desc"], o["lugares"])) == "bajo" else "ubicacion"
+            print("CARGO |", "sin fecha" if d is None else f"{d:.0f}d", "|", motivo, "|", e["id"], "|", o["titulo"], "|", " · ".join(x for x in o["lugares"] if x))
+            if not fit or not reciente(o):
                 continue
             nuevas[o["url"]] = dict(
                 url=o["url"], titulo=o["titulo"], empresa=e["id"], rol=rol, grupo=fit[0], motivo=fit[1],

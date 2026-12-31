@@ -55,11 +55,14 @@ function afinidad(o){
 const TABS={ok:"Para aplicar",verificar:"Por verificar",seg:"Mi seguimiento",descartada:"Descartadas",correo:"Cold email",perfil:"Mi perfil"};
 const ESTADOS=["guardada","aplicada","entrevista","oferta","rechazada","descartada"];
 const grupo=o=>{const e=E.seg[o.url]?.estado;return e?(e==="descartada"?"descartada":"seg"):o.grupo};
+// Solo ofertas de la última semana; las que ya marcaste en tu seguimiento se conservan
+const MAX_DIAS=7;
+const reciente=o=>Date.now()-Date.parse(o.fecha)<=MAX_DIAS*864e5;
 function todas(){
   const vivas=new Set(J.ofertas.map(o=>o.url));
   // Un Producer solo se muestra con más de 85% de afinidad (y al menos 4 palabras clave para que el % signifique algo)
   const sirve=o=>{if(!o.productor||E.seg[o.url])return true;const a=afinidad(o);return !!a&&a.p>85&&a.n>=4};
-  return J.ofertas.filter(sirve).concat(Object.entries(E.seg).filter(([u])=>!vivas.has(u)).map(([u,s])=>({...s.oferta,url:u,cerrada:true})));
+  return J.ofertas.filter(o=>E.seg[o.url]||reciente(o)).filter(sirve).concat(Object.entries(E.seg).filter(([u])=>!vivas.has(u)).map(([u,s])=>({...s.oferta,url:u,cerrada:reciente(s.oferta||{})})));
 }
 
 function pintar(){
@@ -72,7 +75,7 @@ function pintar(){
   sel.value=rol;
   const ver=lista.filter(o=>grupo(o)===tab&&(!rol||o.rol===rol)).sort((a,b)=>(Date.parse(b.fecha)||0)-(Date.parse(a.fecha)||0));
   $("main").replaceChildren(h("div",{className:"fila"},sel),...ver.map(tarjeta),
-    ver.length?"":h("p",{className:"s",textContent:"No hay ofertas aquí todavía."}),
+    ver.length?"":h("p",{className:"s",textContent:"No hay ofertas de la última semana aquí."}),
     J.errores.length?h("p",{className:"w",textContent:"No se pudo leer: "+J.errores.join("; ")}):"");
 }
 

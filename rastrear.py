@@ -30,7 +30,7 @@ MAX_DIAS = 7                       # solo ofertas publicadas en la última seman
 
 PAISES = {
     "España": r"\b(spain|espana|madrid|barcelona|valencia|malaga|sevilla|seville|bilbao)\b",
-    "Francia": r"\b(france|francia|paris|lyon|toulouse|nantes|lille|bordeaux)\b",
+    "Francia": r"\b(france|francia|paris|lyon|toulouse|nantes|lille|bordeaux|grenoble|marseille|montpellier|rennes|strasbourg|valbonne|sophia antipolis|velizy|aubervilliers)\b",
     "Canadá": r"\b(canada|toronto|vancouver|montreal|ottawa|calgary|edmonton|ontario|quebec|british columbia|alberta)\b",
     "Italia": r"\b(italy|italia|milan|milano|rome|roma|turin|torino|bologna|florence|naples)\b",
 }

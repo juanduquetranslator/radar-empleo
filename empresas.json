@@ -110,5 +110,8 @@
   {"ats": "greenhouse", "id": "anthropic"},
   {"ats": "ashby", "id": "genesis"},
   {"ats": "lever", "id": "360learning"},
-  {"ats": "smartrecruiters", "id": "essilorluxottica"}
+  {"ats": "smartrecruiters", "id": "essilorluxottica"},
+  {"ats": "ashby", "id": "the-flex"},
+  {"ats": "greenhouse", "id": "octopuslegacy"},
+  {"ats": "smartrecruiters", "id": "financeactive"}
 ]

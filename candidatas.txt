@@ -179,3 +179,12 @@ Gizmo
 Fractal
 Hebbia
 ExTrac
+Airbus
+Capgemini
+LVMH
+Google
+VINCI
+VINCI Energies
+LOreal
+Orange
+Sogeti
